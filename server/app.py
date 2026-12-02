@@ -359,10 +359,10 @@ def create_order():
 
             cursor.execute(
                 """
-                INSERT INTO order_items (order_id, product_id, quantity, unit_price)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_price)
+                VALUES (%s, %s, %s, %s, %s)
                 """,
-                (order_id, product["id"], quantity, product["price_usd"]),
+                (order_id, product["id"], product["name"], quantity, product["price_usd"]),
             )
             cursor.execute(
                 """
