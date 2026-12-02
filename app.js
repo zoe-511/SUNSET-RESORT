@@ -1045,16 +1045,34 @@ function simulateFailedPayment() {
   showCheckoutAlert('Payment declined in the simulation. No charge was made and your cart is unchanged—review the details and retry.', 'decline');
 }
 
+const CHECKOUT_ATTEMPT_KEY = 'sunsetResortCheckoutAttemptV1';
+let pendingCheckout;
+
+function checkoutAttempt(items, checkIn, checkOut) {
+  const identity = state.currentUser?.id ?? null;
+  const selection = JSON.stringify([identity, checkIn, checkOut, items]);
+  try {
+    pendingCheckout ??= JSON.parse(sessionStorage.getItem(CHECKOUT_ATTEMPT_KEY) || 'null');
+  } catch {
+    // Keep the in-memory attempt when browser storage is unavailable.
+  }
+  if (pendingCheckout?.selection !== selection || !pendingCheckout.attempt) {
+    const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const token = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+    pendingCheckout = { selection, attempt: `${day}-${token}` };
+    try { sessionStorage.setItem(CHECKOUT_ATTEMPT_KEY, JSON.stringify(pendingCheckout)); } catch { }
+  }
+  return pendingCheckout.attempt;
+}
+
+function clearCheckoutAttempt() {
+  pendingCheckout = null;
+  try { sessionStorage.removeItem(CHECKOUT_ATTEMPT_KEY); } catch { }
+}
+
 async function simulateSuccessfulPayment() {
   if (!validateCheckout()) return;
-  const unavailable = state.items.find(item => {
-    const product = products.find(productItem => productItem.id === item.id);
-    return !product || item.quantity > product.stock;
-  });
-  if (unavailable) {
-    showCheckoutAlert('Availability changed before payment. Return to the cart and adjust the affected item.');
-    return;
-  }
 
   const form = document.querySelector('#checkout-form');
   const paymentMethod = form.querySelector('[name="payment-method"]:checked').value;
@@ -1092,19 +1110,28 @@ async function simulateSuccessfulPayment() {
       `Check-in: ${booking.stay.checkIn}`,
       booking.stay.notes ? `Notes: ${booking.stay.notes}` : ''
     ].filter(Boolean).join(' | ');
+    const items = booking.items.map(item => ({ product_id: item.apiId, quantity: item.quantity }))
+      .sort((a, b) => a.product_id - b.product_id);
     apiOrder = await apiRequest('/orders', {
       method: 'POST',
+      timeoutMs: 45000,
       body: JSON.stringify({
         customer_name: booking.customer.fullName,
         customer_email: booking.customer.email,
         delivery_address: deliveryAddress,
         payment_method: booking.payment,
         nights: getNights(),
-        items: booking.items.map(item => ({ product_id: item.apiId, quantity: item.quantity }))
+        items,
+        checkout_attempt: checkoutAttempt(items, booking.stay.checkIn, booking.stay.checkOut)
       })
     });
+    if (!apiOrder.order?.booking_ref) throw new Error('Invalid checkout response.');
   } catch (error) {
-    showCheckoutAlert(error.isNetwork ? 'Unable to confirm availability. Try again when the server is reachable.' : error.message);
+    const unconfirmed = !error.status || error.status >= 500;
+    if (!unconfirmed) clearCheckoutAttempt();
+    showCheckoutAlert(unconfirmed
+      ? 'Checkout confirmation did not arrive. Check My booking history. If there is no booking, retry this same checkout.'
+      : error.message);
     if (error.status === 409) await syncProductsFromApi();
     successButton.disabled = false;
     successButton.textContent = 'Simulate Successful Payment';
@@ -1116,13 +1143,13 @@ async function simulateSuccessfulPayment() {
     booking.status = apiOrder.order.status;
     booking.serverOrderId = apiOrder.order.id;
     booking.source = 'api';
-    booking.totals = {
+    booking.totals = apiOrder.replayed ? { ...booking.totals, grandTotal: apiOrder.order.total_amount } : {
       subtotal: Number(apiOrder.totals.subtotal),
       resortFees: Number(apiOrder.totals.resort_fees),
       tax: Number(apiOrder.totals.tax),
       grandTotal: Number(apiOrder.totals.grand_total)
     };
-    apiOrder.updated_products.forEach(update => {
+    (apiOrder.updated_products || []).forEach(update => {
       const product = products.find(item => item.apiId === Number(update.id));
       if (!product) return;
       product.stock = Number(update.stock_quantity);
@@ -1132,9 +1159,11 @@ async function simulateSuccessfulPayment() {
     saveInventory();
     state.items = [];
     saveCart();
+    clearCheckoutAttempt();
     renderProducts();
     renderCart();
     renderReceipt(booking);
+    if (apiOrder.replayed) syncProductsFromApi();
     if (customerBookings.open) loadBookings();
     document.querySelector('#card-number').value = '';
     document.querySelector('#card-cvv').value = '';

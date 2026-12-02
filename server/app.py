@@ -5,6 +5,7 @@ import secrets
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -253,12 +254,58 @@ def create_order():
     except (KeyError, TypeError, ValueError):
         return json_error("Every item needs a valid product_id and positive quantity.", 400)
 
+    attempt = payload.get("checkout_attempt")
+    if attempt is not None and (
+        not isinstance(attempt, str) or not re.fullmatch(r"[0-9]{8}-[A-Fa-f0-9]{32}", attempt)
+    ):
+        return json_error("This checkout attempt is invalid. Reopen checkout and try again.", 400)
+    if attempt:
+        owner = f"user:{user_id}" if user_id is not None else f"guest:{customer_email}"
+        suffix = sha256(f"{owner}:{attempt.lower()}".encode()).hexdigest()[:24].upper()
+        booking_ref = f"SSR-{attempt[:8]}-{suffix}"
+    else:
+        booking_ref = f"SSR-{datetime.now(timezone.utc):%Y%m%d}-{secrets.token_hex(12).upper()}"
+
     connection = None
     cursor = None
     try:
         connection = database_connection()
         connection.start_transaction()
         cursor = connection.cursor(dictionary=True, buffered=True)
+        # The unique booking reference serializes retries. The row is committed
+        # only after availability, pricing, and inventory updates all succeed.
+        try:
+            cursor.execute(
+                """
+                INSERT INTO orders
+                  (booking_ref, user_id, customer_name, customer_email, delivery_address,
+                   total_amount, payment_method, payment_status, status)
+                VALUES (%s, %s, %s, %s, %s, 0, %s, 'Paid', 'Processing')
+                """,
+                (
+                    booking_ref,
+                    user_id,
+                    customer_name,
+                    customer_email,
+                    delivery_address,
+                    payment_method,
+                ),
+            )
+        except IntegrityError as error:
+            if not attempt or error.errno != 1062:
+                raise
+            connection.rollback()
+            cursor.execute(
+                """SELECT id, booking_ref, status, payment_status, total_amount
+                   FROM orders WHERE booking_ref = %s AND user_id <=> %s""",
+                (booking_ref, user_id),
+            )
+            saved_order = cursor.fetchone()
+            if not saved_order:
+                raise
+            saved_order["total_amount"] = float(saved_order["total_amount"])
+            return jsonify({"order": saved_order, "replayed": True})
+        order_id = cursor.lastrowid
         locked_products: list[dict[str, Any]] = []
 
         for product_id, quantity in sorted(quantities.items()):
@@ -297,26 +344,7 @@ def create_order():
 
         tax = ((subtotal + resort_fees) * TAX_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         total = (subtotal + resort_fees + tax).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        booking_ref = f"SSR-{datetime.now(timezone.utc):%Y%m%d}-{secrets.token_hex(12).upper()}"
-
-        cursor.execute(
-            """
-            INSERT INTO orders
-              (booking_ref, user_id, customer_name, customer_email, delivery_address,
-               total_amount, payment_method, payment_status, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, 'Paid', 'Processing')
-            """,
-            (
-                booking_ref,
-                user_id,
-                customer_name,
-                customer_email,
-                delivery_address,
-                total,
-                payment_method,
-            ),
-        )
-        order_id = cursor.lastrowid
+        cursor.execute("UPDATE orders SET total_amount = %s WHERE id = %s", (total, order_id))
         updated_products = []
 
         for product in locked_products:
@@ -375,8 +403,8 @@ def create_order():
     except MySQLError:
         if connection:
             connection.rollback()
-        app.logger.exception("Order transaction failed")
-        return json_error("The order could not be saved. Your cart has not been changed.", 503)
+        app.logger.exception("Checkout POST /api/orders failed (reference %s)", booking_ref)
+        return json_error("The booking server could not confirm this checkout. Check My booking history before retrying.", 503)
     finally:
         if cursor:
             cursor.close()
