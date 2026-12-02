@@ -377,6 +377,60 @@ def create_order():
             connection.close()
 
 
+@app.route("/api/products/<int:product_id>/reviews", methods=["GET", "POST"])
+def product_reviews(product_id: int):
+    saving = request.method == "POST"
+    user_id = authenticated_user_id() if saving else None
+    if saving:
+        if user_id is None:
+            return json_error("Sign in to write a review.", 401)
+        payload = request_json()
+        stars, body = payload.get("stars"), payload.get("body")
+        if type(stars) is not int or not 1 <= stars <= 5:
+            return json_error("Choose a rating from 1 to 5 stars.", 400)
+        if not isinstance(body, str) or not 1 <= len(body.strip()) <= 1000:
+            return json_error("Enter a written review of up to 1000 characters.", 400)
+        body = body.strip()
+
+    try:
+        with database_connection() as connection:
+            with connection.cursor(dictionary=True, buffered=True) as cursor:
+                cursor.execute("SELECT id FROM products WHERE id = %s", (product_id,))
+                if not cursor.fetchone():
+                    return json_error("This offering was not found.", 404)
+                if saving:
+                    cursor.execute("SELECT id FROM users WHERE id = %s", (user_id,))
+                    if not cursor.fetchone():
+                        return json_error("Sign in again to write a review.", 401)
+                    cursor.execute(
+                        """
+                        INSERT INTO reviews (product_id, user_id, stars, body)
+                        VALUES (%s, %s, %s, %s)
+                        ON DUPLICATE KEY UPDATE stars = %s, body = %s
+                        """,
+                        (product_id, user_id, stars, body, stars, body),
+                    )
+                    connection.commit()
+                    return jsonify({"saved": True})
+
+                cursor.execute(
+                    """
+                    SELECT u.full_name AS author, r.stars, r.body
+                    FROM reviews r JOIN users u ON u.id = r.user_id
+                    WHERE r.product_id = %s
+                    ORDER BY r.updated_at DESC, r.user_id
+                    """,
+                    (product_id,),
+                )
+                reviews = cursor.fetchall()
+                count = len(reviews)
+                average = sum(review["stars"] for review in reviews) / count if count else None
+                return jsonify({"reviews": reviews, "average": average, "count": count})
+    except MySQLError:
+        app.logger.exception("Review database error")
+        return json_error("Reviews are temporarily unavailable.", 503)
+
+
 @app.get("/")
 def frontend_index():
     return send_from_directory(PROJECT_ROOT, "index.html")

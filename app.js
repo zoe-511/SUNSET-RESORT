@@ -108,6 +108,11 @@ const toast = document.querySelector('#toast');
 const menuToggle = document.querySelector('.menu-toggle');
 const navLinks = document.querySelector('#nav-links');
 const productDialog = document.querySelector('#product-dialog');
+const reviewForm = document.querySelector('#review-form');
+const reviewSummary = document.querySelector('#review-summary');
+const reviewList = document.querySelector('#review-list');
+const reviewMessage = document.querySelector('#review-message');
+let reviewView;
 const accountDialog = document.querySelector('#account-dialog');
 const checkoutDialog = document.querySelector('#checkout-dialog');
 
@@ -631,7 +636,60 @@ function openProductDetails(id) {
   addButton.disabled = remaining === 0;
   addButton.textContent = product.stock === 0 ? 'Currently fully booked' : remaining === 0 ? 'Maximum added' : quantityInCart ? 'Add another to my stay' : 'Add to my stay';
   productDialog.showModal();
+  reviewView = { productId: product.apiId };
+  reviewForm.reset();
+  reviewMessage.textContent = '';
+  reviewForm.hidden = state.currentUser?.source !== 'api';
+  document.querySelector('#review-sign-in').hidden = !reviewForm.hidden;
+  loadOfferingReviews(reviewView);
 }
+
+async function loadOfferingReviews(view) {
+  reviewSummary.textContent = 'Loading reviews…';
+  reviewList.replaceChildren();
+  try {
+    const { reviews, average, count } = await apiRequest(`/products/${view.productId}/reviews`);
+    if (reviewView !== view || !productDialog.open) return;
+    reviewSummary.textContent = count
+      ? `${average.toFixed(1)} / 5 stars · ${count} ${count === 1 ? 'review' : 'reviews'}`
+      : 'No reviews yet';
+    for (const review of reviews) {
+      const article = document.createElement('article');
+      const author = document.createElement('strong');
+      const body = document.createElement('p');
+      author.textContent = `${review.author} · ${review.stars} / 5 stars`;
+      body.textContent = review.body;
+      article.append(author, body);
+      reviewList.append(article);
+    }
+  } catch (error) {
+    if (reviewView === view && productDialog.open) reviewSummary.textContent = error.message;
+  }
+}
+
+reviewForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const view = reviewView;
+  const data = new FormData(reviewForm);
+  const button = reviewForm.querySelector('button');
+  button.disabled = true;
+  reviewMessage.textContent = '';
+  try {
+    await apiRequest(`/products/${view.productId}/reviews`, {
+      method: 'POST',
+      body: JSON.stringify({ stars: Number(data.get('stars')), body: data.get('body') })
+    });
+    if (reviewView === view && productDialog.open) {
+      reviewForm.reset();
+      reviewMessage.textContent = 'Review saved.';
+      await loadOfferingReviews(view);
+    }
+  } catch (error) {
+    if (reviewView === view && productDialog.open) reviewMessage.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 
 function closeProductDetails(restoreFocus = true) {
   if (productDialog.open) productDialog.close();

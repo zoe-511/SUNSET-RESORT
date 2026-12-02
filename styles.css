@@ -327,6 +327,13 @@ footer > p { margin: 0; color: var(--muted); font-size: .82rem; }
 .product-dialog-content .product-meta { margin-top: 0; }
 .product-dialog-content .product-stock-note { margin-top: auto; padding-top: 2rem; }
 .product-dialog-content > .add-stay { margin-top: .85rem; }
+.offering-reviews { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid currentColor; }
+.offering-reviews article { padding-block: .65rem; border-bottom: 1px solid currentColor; }
+.offering-reviews article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.offering-reviews form { margin-top: 1rem; }
+.offering-reviews label { display: block; margin-bottom: .65rem; }
+.offering-reviews select,
+.offering-reviews textarea { display: block; width: 100%; font: inherit; }
 
 @media (max-width: 720px) {
   .product-actions { grid-template-columns: 1fr; }

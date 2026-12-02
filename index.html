@@ -177,6 +177,27 @@
       <div class="product-meta" id="product-dialog-meta"></div>
       <p class="product-stock-note" id="product-dialog-stock"></p>
       <button class="add-stay" id="product-dialog-add" type="button">Add to my stay</button>
+      <section class="offering-reviews" aria-labelledby="reviews-title">
+        <h3 id="reviews-title">Guest reviews</h3>
+        <p id="review-summary" role="status"></p>
+        <div id="review-list"></div>
+        <p id="review-sign-in">Sign in with your Sunset Resort account to write a review.</p>
+        <form id="review-form" hidden>
+          <label>Star rating
+            <select name="stars" required>
+              <option value="">Choose a rating</option>
+              <option value="5">5 stars</option>
+              <option value="4">4 stars</option>
+              <option value="3">3 stars</option>
+              <option value="2">2 stars</option>
+              <option value="1">1 star</option>
+            </select>
+          </label>
+          <label>Your review <textarea name="body" rows="3" maxlength="1000" required></textarea></label>
+          <button class="add-stay" type="submit">Save review</button>
+          <p id="review-message" role="status"></p>
+        </form>
+      </section>
     </div>
   </dialog>
 
