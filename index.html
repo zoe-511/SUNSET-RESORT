@@ -7,7 +7,7 @@
   <meta name="description" content="Discover serene oceanfront stays and signature resort experiences at Sunset Resort.">
   <title>Sunset Resort | Stay Where the Day Slows Down</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js?v=checkout-retry" defer></script>
+  <script src="app.js?v=promotions" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#catalogue">Skip to catalogue</a>
@@ -34,6 +34,7 @@
   </header>
 
   <main>
+    <p class="promotion-banner" id="promotion-banner" hidden></p>
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-shade"></div>
       <div class="hero-content">
@@ -159,6 +160,16 @@
           <div><button>Save offering</button> <button id="staff-delete" type="button" disabled>Archive offering</button></div>
         </form>
       </div>
+      <details class="booking-history" id="staff-promotions">
+        <summary>Promotions</summary>
+        <form id="staff-coupon-form">
+          <label>Discount code <input name="code" minlength="3" maxlength="32" required></label>
+          <label>Percentage off items subtotal <input name="percent_off" type="number" min="1" max="100" step="1" required></label>
+          <div><button type="submit">Create code</button></div>
+        </form>
+        <p id="staff-coupon-message" role="status"></p>
+        <div id="staff-coupon-list"></div>
+      </details>
       <details class="booking-history" id="staff-bookings">
         <summary>Manage bookings</summary>
         <p>Processing, Dispatched, and Delivered simulate order tracking.</p>
@@ -343,8 +354,15 @@
           <h3 id="checkout-summary-title">Your Sunset itinerary</h3>
           <div class="checkout-summary-dates"><span id="checkout-summary-dates"></span><span id="checkout-summary-guests"></span></div>
           <div class="checkout-summary-items" id="checkout-summary-items"></div>
+          <form id="checkout-coupon-form" class="checkout-coupon-form">
+            <label>Discount code <input name="code" maxlength="32"></label>
+            <div><button type="submit">Apply</button> <button type="button" id="remove-coupon" hidden>Remove code</button></div>
+            <p id="checkout-coupon-message" role="status"></p>
+          </form>
           <div class="checkout-summary-totals">
             <div><span>Items subtotal</span><strong id="checkout-subtotal">$0</strong></div>
+            <div><span>Discount</span><strong id="checkout-discount">$0</strong></div>
+            <div><span>Subtotal after discount</span><strong id="checkout-discounted-subtotal">$0</strong></div>
             <div><span>Resort fees</span><strong id="checkout-fees">$0</strong></div>
             <div><span>Estimated tax</span><strong id="checkout-tax">$0</strong></div>
             <div class="grand-total"><span>Grand total</span><strong id="checkout-total">$0</strong></div>
@@ -362,6 +380,7 @@
       <p>Booking status <strong id="receipt-status"></strong></p>
       <div class="receipt-details" id="receipt-details"></div>
       <div class="receipt-items" id="receipt-items"></div>
+      <p id="receipt-discount" hidden></p>
       <div class="receipt-total"><span>Paid in simulation</span><strong id="receipt-total"></strong></div>
       <button type="button" id="receipt-done">Done</button>
     </section>

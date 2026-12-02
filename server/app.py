@@ -32,6 +32,8 @@ EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 ROOM_CATEGORIES = {"Villas", "Suites"}
 RESORT_FEE_PER_ROOM_NIGHT = Decimal("45.00")
 TAX_RATE = Decimal("0.125")
+CENT = Decimal("0.01")
+COUPON_PATTERN = re.compile(r"[A-Z0-9-]{3,32}")
 
 app = Flask(__name__, static_folder=None)
 app.config["JSON_SORT_KEYS"] = False
@@ -217,8 +219,9 @@ def login():
             connection.close()
 
 
+@app.post("/api/orders/quote", defaults={"quote_only": True})
 @app.post("/api/orders")
-def create_order():
+def create_order(quote_only=False):
     payload = request_json()
     user_id = authenticated_user_id()
     if request.headers.get("Authorization") and user_id is None:
@@ -234,9 +237,9 @@ def create_order():
     except (TypeError, ValueError):
         nights = 0
 
-    if not customer_name or not customer_email or not delivery_address or not payment_method:
+    if not quote_only and not all((customer_name, customer_email, delivery_address, payment_method)):
         return json_error("Customer, address, and payment details are required.", 400)
-    if not EMAIL_PATTERN.match(customer_email):
+    if not quote_only and not EMAIL_PATTERN.match(customer_email):
         return json_error("Enter a valid customer email address.", 400)
     if nights < 1 or nights > 90:
         return json_error("Nights must be between 1 and 90.", 400)
@@ -254,6 +257,7 @@ def create_order():
     except (KeyError, TypeError, ValueError):
         return json_error("Every item needs a valid product_id and positive quantity.", 400)
 
+    coupon_code = str(payload.get("coupon_code") or "").strip().upper()
     attempt = payload.get("checkout_attempt")
     if attempt is not None and (
         not isinstance(attempt, str) or not re.fullmatch(r"[0-9]{8}-[A-Fa-f0-9]{32}", attempt)
@@ -272,40 +276,42 @@ def create_order():
         connection = database_connection()
         connection.start_transaction()
         cursor = connection.cursor(dictionary=True, buffered=True)
-        # The unique booking reference serializes retries. The row is committed
-        # only after availability, pricing, and inventory updates all succeed.
-        try:
-            cursor.execute(
-                """
-                INSERT INTO orders
-                  (booking_ref, user_id, customer_name, customer_email, delivery_address,
-                   total_amount, payment_method, payment_status, status)
-                VALUES (%s, %s, %s, %s, %s, 0, %s, 'Paid', 'Processing')
-                """,
-                (
-                    booking_ref,
-                    user_id,
-                    customer_name,
-                    customer_email,
-                    delivery_address,
-                    payment_method,
-                ),
-            )
-        except IntegrityError as error:
-            if not attempt or error.errno != 1062:
-                raise
-            connection.rollback()
-            cursor.execute(
-                """SELECT id, booking_ref, status, payment_status, total_amount
-                   FROM orders WHERE booking_ref = %s AND user_id <=> %s""",
-                (booking_ref, user_id),
-            )
-            saved_order = cursor.fetchone()
-            if not saved_order:
-                raise
-            saved_order["total_amount"] = float(saved_order["total_amount"])
-            return jsonify({"order": saved_order, "replayed": True})
-        order_id = cursor.lastrowid
+        if not quote_only:
+            # The unique booking reference serializes retries. The row is committed
+            # only after availability, pricing, and inventory updates all succeed.
+            try:
+                cursor.execute(
+                    """
+                    INSERT INTO orders
+                      (booking_ref, user_id, customer_name, customer_email, delivery_address,
+                       total_amount, payment_method, payment_status, status)
+                    VALUES (%s, %s, %s, %s, %s, 0, %s, 'Paid', 'Processing')
+                    """,
+                    (
+                        booking_ref,
+                        user_id,
+                        customer_name,
+                        customer_email,
+                        delivery_address,
+                        payment_method,
+                    ),
+                )
+            except IntegrityError as error:
+                if not attempt or error.errno != 1062:
+                    raise
+                connection.rollback()
+                cursor.execute(
+                    """SELECT id, booking_ref, status, payment_status, total_amount, coupon_code, discount_amount
+                       FROM orders WHERE booking_ref = %s AND user_id <=> %s""",
+                    (booking_ref, user_id),
+                )
+                saved_order = cursor.fetchone()
+                if not saved_order:
+                    raise
+                saved_order["total_amount"] = float(saved_order["total_amount"])
+                saved_order["discount_amount"] = float(saved_order["discount_amount"])
+                return jsonify({"order": saved_order, "replayed": True})
+            order_id = cursor.lastrowid
         locked_products: list[dict[str, Any]] = []
 
         for product_id, quantity in sorted(quantities.items()):
@@ -342,9 +348,39 @@ def create_order():
             else:
                 subtotal += price * quantity
 
-        tax = ((subtotal + resort_fees) * TAX_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        total = (subtotal + resort_fees + tax).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        cursor.execute("UPDATE orders SET total_amount = %s WHERE id = %s", (total, order_id))
+        discount = Decimal("0.00")
+        if coupon_code:
+            if not COUPON_PATTERN.fullmatch(coupon_code):
+                return json_error("Invalid or inactive discount code.", 400)
+            cursor.execute(
+                "SELECT percent_off FROM coupons WHERE code = %s AND active FOR SHARE",
+                (coupon_code,),
+            )
+            coupon = cursor.fetchone()
+            if not coupon:
+                return json_error("Invalid or inactive discount code.", 400)
+            discount = (subtotal * coupon["percent_off"] / 100).quantize(CENT, rounding=ROUND_HALF_UP)
+        discounted_subtotal = subtotal - discount
+        tax = ((discounted_subtotal + resort_fees) * TAX_RATE).quantize(CENT, rounding=ROUND_HALF_UP)
+        total = discounted_subtotal + resort_fees + tax
+        totals = {
+            "subtotal": float(subtotal),
+            "discount": float(discount),
+            "discounted_subtotal": float(discounted_subtotal),
+            "resort_fees": float(resort_fees),
+            "tax": float(tax),
+            "grand_total": float(total),
+        }
+        if quote_only:
+            return jsonify({"totals": totals, "coupon_code": coupon_code or None})
+        expected = payload.get("expected_total")
+        if coupon_code or expected is not None:
+            if type(expected) not in (int, float) or Decimal(str(expected)) != total:
+                return json_error("The checkout total changed. Review the updated total before confirming.", 409)
+        cursor.execute(
+            "UPDATE orders SET total_amount = %s, discount_amount = %s, coupon_code = %s WHERE id = %s",
+            (total, discount, coupon_code or None, order_id),
+        )
         updated_products = []
 
         for product in locked_products:
@@ -389,26 +425,23 @@ def create_order():
                     "total_amount": float(total),
                     "payment_status": "Paid",
                     "status": "Processing",
+                    "coupon_code": coupon_code or None,
+                    "discount_amount": float(discount),
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 },
-                "totals": {
-                    "subtotal": float(subtotal),
-                    "resort_fees": float(resort_fees),
-                    "tax": float(tax),
-                    "grand_total": float(total),
-                },
+                "totals": totals,
                 "updated_products": updated_products,
             }
         ), 201
     except MySQLError:
         if connection:
             connection.rollback()
-        app.logger.exception("Checkout POST /api/orders failed (reference %s)", booking_ref)
+        app.logger.exception("Checkout request failed for %s", request.path)
         return json_error("The booking server could not confirm this checkout. Check My booking history before retrying.", 503)
     finally:
         if cursor:
             cursor.close()
-        if connection and connection.is_connected():
+        if connection:
             connection.close()
 
 
@@ -484,6 +517,66 @@ def staff_route(handler):
             app.logger.exception("Inventory database error")
             return json_error("Offering management is temporarily unavailable.", 503)
     return wrapped
+
+
+@app.get("/api/promotions")
+def public_promotion():
+    try:
+        with database_connection() as connection:
+            with connection.cursor(dictionary=True, buffered=True) as cursor:
+                cursor.execute(
+                    "SELECT code, percent_off FROM coupons WHERE active AND featured ORDER BY code LIMIT 1"
+                )
+                return jsonify({"offer": cursor.fetchone()}), 200, {"Cache-Control": "no-store"}
+    except MySQLError:
+        app.logger.exception("Could not load the public promotion")
+        return json_error("The promotional offer is temporarily unavailable.", 503)
+
+
+@app.get("/api/staff/coupons")
+@staff_route
+def staff_coupons(connection, cursor):
+    cursor.execute("SELECT code, percent_off, active, featured FROM coupons ORDER BY code")
+    return jsonify({"coupons": cursor.fetchall()})
+
+
+@app.post("/api/staff/coupons")
+@staff_route
+def create_coupon(connection, cursor):
+    data = request_json()
+    code = str(data.get("code", "")).strip().upper()
+    percent = data.get("percent_off")
+    if not COUPON_PATTERN.fullmatch(code) or type(percent) is not int or not 1 <= percent <= 100:
+        return json_error("Use 3–32 letters, digits or hyphens and a discount of 1–100%.", 400)
+    try:
+        cursor.execute("INSERT INTO coupons (code, percent_off) VALUES (%s, %s)", (code, percent))
+    except IntegrityError as error:
+        if error.errno == 1062:
+            return json_error("That discount code already exists.", 409)
+        raise
+    connection.commit()
+    return jsonify({"code": code}), 201
+
+
+@app.patch("/api/staff/coupons/<code>")
+@staff_route
+def update_coupon(connection, cursor, code):
+    action = request_json().get("action")
+    if action == "feature":
+        cursor.execute("SELECT code, active FROM coupons ORDER BY code FOR UPDATE")
+        if not any(row["code"] == code and row["active"] for row in cursor.fetchall()):
+            return json_error("Choose an active discount code for the banner.", 409)
+        cursor.execute(
+            "UPDATE coupons SET featured = (code = %s) WHERE featured OR code = %s", (code, code)
+        )
+    elif action == "deactivate":
+        cursor.execute("UPDATE coupons SET active = FALSE, featured = FALSE WHERE code = %s", (code,))
+        if not cursor.rowcount:
+            return json_error("This discount code is already inactive or missing.", 409)
+    else:
+        return json_error("Choose a valid promotion action.", 400)
+    connection.commit()
+    return jsonify({"saved": True})
 
 
 @app.get("/api/staff/access")

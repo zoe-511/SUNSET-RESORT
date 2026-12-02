@@ -839,8 +839,9 @@ function getCartTotals() {
     const product = products.find(productItem => productItem.id === item.id);
     return product?.unit === 'night' ? sum + RESORT_FEE_PER_ROOM_NIGHT * getNights() * item.quantity : sum;
   }, 0);
-  const tax = Math.round((subtotal + resortFees) * TAX_RATE * 100) / 100;
-  return { subtotal, resortFees, tax, grandTotal: subtotal + resortFees + tax };
+  const taxableCents = Math.round((subtotal + resortFees) * 100);
+  const taxCents = Math.round(taxableCents * TAX_RATE);
+  return { subtotal, resortFees, tax: taxCents / 100, grandTotal: (taxableCents + taxCents) / 100 };
 }
 
 function renderCart() {
@@ -879,9 +880,87 @@ function checkoutLineItems() {
   return state.items.map(item => ({ ...item, product: products.find(product => product.id === item.id) })).filter(item => item.product);
 }
 
+const couponForm = document.querySelector('#checkout-coupon-form');
+const couponInput = couponForm.elements.namedItem('code');
+const couponMessage = document.querySelector('#checkout-coupon-message');
+const removeCoupon = document.querySelector('#remove-coupon');
+let appliedCoupon;
+let couponBusy = false;
+let paymentBusy = false;
+
+function quoteSelection() {
+  return {
+    nights: getNights(),
+    items: checkoutLineItems().map(({ product, quantity }) => ({ product_id: product.apiId, quantity }))
+      .sort((a, b) => a.product_id - b.product_id)
+  };
+}
+
+function resetCoupon() {
+  appliedCoupon = null;
+  couponForm.reset();
+  couponMessage.textContent = '';
+}
+
+couponForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (couponBusy || paymentBusy) return;
+  const code = couponInput.value.trim().toUpperCase();
+  if (!code) {
+    couponMessage.textContent = 'Enter a discount code.';
+    return;
+  }
+  const selection = quoteSelection();
+  const key = JSON.stringify(selection);
+  couponBusy = true;
+  const button = couponForm.querySelector('[type="submit"]');
+  button.disabled = true;
+  couponMessage.textContent = 'Checking code…';
+  try {
+    const quote = await apiRequest('/orders/quote', {
+      method: 'POST', timeoutMs: 15000,
+      body: JSON.stringify({ ...selection, coupon_code: code })
+    });
+    if (key !== JSON.stringify(quoteSelection()) || code !== couponInput.value.trim().toUpperCase()) {
+      couponMessage.textContent = 'Your selection changed. Apply the code again.';
+      return;
+    }
+    appliedCoupon = { key, ...quote };
+    couponMessage.textContent = `${quote.coupon_code} applied.`;
+  } catch (error) {
+    appliedCoupon = null;
+    couponMessage.textContent = error.isNetwork ? 'Could not check the discount code. Try again.' : error.message;
+  } finally {
+    button.disabled = false;
+    couponBusy = false;
+    renderCheckoutSummary();
+  }
+});
+
+removeCoupon.addEventListener('click', () => {
+  if (couponBusy || paymentBusy) return;
+  resetCoupon();
+  renderCheckoutSummary();
+  couponMessage.textContent = 'Discount code removed.';
+});
+
+couponInput.addEventListener('input', () => {
+  if (appliedCoupon && couponInput.value.trim().toUpperCase() !== appliedCoupon.coupon_code) appliedCoupon = null;
+  couponMessage.textContent = '';
+  renderCheckoutSummary();
+});
+
 function renderCheckoutSummary() {
   const items = checkoutLineItems();
-  const totals = getCartTotals();
+  if (appliedCoupon && appliedCoupon.key !== JSON.stringify(quoteSelection())) {
+    appliedCoupon = null;
+    couponMessage.textContent = 'Your booking changed. Apply the discount code again.';
+  }
+  const base = getCartTotals();
+  const totals = appliedCoupon?.totals || {
+    subtotal: base.subtotal, discount: 0, discounted_subtotal: base.subtotal,
+    resort_fees: base.resortFees, tax: base.tax, grand_total: base.grandTotal
+  };
   const arrival = safeDate(checkInInput.value);
   const departure = safeDate(checkOutInput.value);
   document.querySelector('#checkout-summary-dates').textContent = arrival && departure ? `${dateLabel.format(arrival)} – ${dateLabel.format(departure)}` : 'Dates not selected';
@@ -889,9 +968,13 @@ function renderCheckoutSummary() {
   document.querySelector('#checkout-summary-items').innerHTML = items.map(({ product, quantity }) => `
     <article><div><strong>${escapeHtml(product.name)}</strong><span>${productCalculation(product, quantity)}</span></div><b>${money.format(itemSubtotal(product, quantity))}</b></article>`).join('');
   document.querySelector('#checkout-subtotal').textContent = money.format(totals.subtotal);
-  document.querySelector('#checkout-fees').textContent = money.format(totals.resortFees);
+  document.querySelector('#checkout-discount').textContent = totals.discount ? `−${money.format(totals.discount)}` : money.format(0);
+  document.querySelector('#checkout-discounted-subtotal').textContent = money.format(totals.discounted_subtotal);
+  document.querySelector('#checkout-fees').textContent = money.format(totals.resort_fees);
   document.querySelector('#checkout-tax').textContent = money.format(totals.tax);
-  document.querySelector('#checkout-total').textContent = money.format(totals.grandTotal);
+  document.querySelector('#checkout-total').textContent = money.format(totals.grand_total);
+  removeCoupon.hidden = !couponInput.value.trim();
+  return totals;
 }
 
 function showCheckoutAlert(messages, type = 'error') {
@@ -1038,6 +1121,9 @@ function renderReceipt(booking) {
     <p><span>Location</span><strong>${escapeHtml(booking.stay.city)}, ${escapeHtml(booking.stay.country)}</strong></p>`;
   document.querySelector('#receipt-items').innerHTML = booking.items.map(item => `<p><span>${item.quantity} × ${escapeHtml(item.name)}</span><strong>${money.format(item.subtotal)}</strong></p>`).join('');
   document.querySelector('#receipt-total').textContent = money.format(booking.totals.grandTotal);
+  const discount = document.querySelector('#receipt-discount');
+  discount.hidden = !booking.couponCode;
+  discount.textContent = booking.couponCode ? `${booking.couponCode} saved ${money.format(booking.discountAmount)}.` : '';
 }
 
 function simulateFailedPayment() {
@@ -1072,7 +1158,13 @@ function clearCheckoutAttempt() {
 }
 
 async function simulateSuccessfulPayment() {
-  if (!validateCheckout()) return;
+  if (paymentBusy || couponBusy || !validateCheckout()) return;
+  const quotedTotals = renderCheckoutSummary();
+  const typedCode = couponInput.value.trim().toUpperCase();
+  if (typedCode && typedCode !== appliedCoupon?.coupon_code) {
+    showCheckoutAlert('Apply or remove the discount code before confirming.');
+    return;
+  }
 
   const form = document.querySelector('#checkout-form');
   const paymentMethod = form.querySelector('[name="payment-method"]:checked').value;
@@ -1099,6 +1191,8 @@ async function simulateSuccessfulPayment() {
   };
 
   const successButton = document.querySelector('#simulate-success');
+  paymentBusy = true;
+  couponInput.disabled = true;
   successButton.disabled = true;
   successButton.textContent = 'Processing simulation…';
   let apiOrder = null;
@@ -1122,6 +1216,8 @@ async function simulateSuccessfulPayment() {
         payment_method: booking.payment,
         nights: getNights(),
         items,
+        coupon_code: appliedCoupon?.coupon_code || null,
+        expected_total: Number(quotedTotals.grand_total.toFixed(2)),
         checkout_attempt: checkoutAttempt(items, booking.stay.checkIn, booking.stay.checkOut)
       })
     });
@@ -1129,10 +1225,24 @@ async function simulateSuccessfulPayment() {
   } catch (error) {
     const unconfirmed = !error.status || error.status >= 500;
     if (!unconfirmed) clearCheckoutAttempt();
+    if (error.status === 400 && /discount code/i.test(error.message)) {
+      appliedCoupon = null;
+      renderCheckoutSummary();
+      couponMessage.textContent = error.message;
+    }
     showCheckoutAlert(unconfirmed
       ? 'Checkout confirmation did not arrive. Check My booking history. If there is no booking, retry this same checkout.'
       : error.message);
-    if (error.status === 409) await syncProductsFromApi();
+    if (error.status === 409) {
+      if (appliedCoupon) {
+        appliedCoupon = null;
+        couponMessage.textContent = 'Apply the discount code again to refresh the total.';
+      }
+      await syncProductsFromApi();
+      renderCheckoutSummary();
+    }
+    paymentBusy = false;
+    couponInput.disabled = false;
     successButton.disabled = false;
     successButton.textContent = 'Simulate Successful Payment';
     return;
@@ -1141,6 +1251,8 @@ async function simulateSuccessfulPayment() {
   try {
     booking.reference = apiOrder.order.booking_ref;
     booking.status = apiOrder.order.status;
+    booking.couponCode = apiOrder.order.coupon_code;
+    booking.discountAmount = apiOrder.order.discount_amount;
     booking.serverOrderId = apiOrder.order.id;
     booking.source = 'api';
     booking.totals = apiOrder.replayed ? { ...booking.totals, grandTotal: apiOrder.order.total_amount } : {
@@ -1160,6 +1272,7 @@ async function simulateSuccessfulPayment() {
     state.items = [];
     saveCart();
     clearCheckoutAttempt();
+    resetCoupon();
     renderProducts();
     renderCart();
     renderReceipt(booking);
@@ -1172,6 +1285,8 @@ async function simulateSuccessfulPayment() {
   } catch {
     showCheckoutAlert('The simulated payment could not be completed in this browser. Your cart has been kept intact.');
   } finally {
+    paymentBusy = false;
+    couponInput.disabled = false;
     successButton.disabled = false;
     successButton.textContent = 'Simulate Successful Payment';
   }
@@ -1196,6 +1311,83 @@ const staffBookings = document.querySelector('#staff-bookings');
 const staffOrders = document.querySelector('#staff-orders');
 const staffBookingMessage = document.querySelector('#staff-booking-message');
 const nextStatus = { Processing: 'Dispatched', Dispatched: 'Delivered' };
+const staffPromotions = document.querySelector('#staff-promotions');
+const staffCouponForm = document.querySelector('#staff-coupon-form');
+const staffCouponList = document.querySelector('#staff-coupon-list');
+const staffCouponMessage = document.querySelector('#staff-coupon-message');
+const promotionBanner = document.querySelector('#promotion-banner');
+let bannerRequest = 0;
+
+async function refreshPromotion() {
+  const requestId = ++bannerRequest;
+  try {
+    const { offer } = await apiRequest('/promotions', { cache: 'no-store' });
+    if (requestId !== bannerRequest) return;
+    promotionBanner.hidden = !offer;
+    promotionBanner.textContent = offer
+      ? `Save ${offer.percent_off}% on your booking subtotal. Use ${offer.code} at checkout.` : '';
+  } catch {
+    if (requestId === bannerRequest) promotionBanner.hidden = true;
+  }
+}
+
+async function loadCoupons() {
+  const user = state.currentUser;
+  try {
+    const { coupons } = await apiRequest('/staff/coupons', { cache: 'no-store' });
+    if (user !== state.currentUser || manageSection.hidden) return;
+    staffCouponList.replaceChildren(...coupons.map(coupon => {
+      const row = document.createElement('article');
+      const details = document.createElement('p');
+      const status = !coupon.active ? 'Inactive' : coupon.featured ? 'On public banner' : 'Active';
+      details.textContent = `${coupon.code} · ${coupon.percent_off}% · ${status}`;
+      row.append(details);
+      if (coupon.active) {
+        for (const [action, label] of [['feature', 'Show on banner'], ['deactivate', 'Deactivate']]) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.disabled = action === 'feature' && Boolean(coupon.featured);
+          button.addEventListener('click', () => savePromotion(button, `/staff/coupons/${encodeURIComponent(coupon.code)}`, 'PATCH', { action }));
+          row.append(button);
+        }
+      }
+      return row;
+    }));
+    if (!coupons.length) staffCouponList.textContent = 'No discount codes yet.';
+  } catch (error) {
+    if (user === state.currentUser) staffCouponMessage.textContent = error.message;
+  }
+}
+
+async function savePromotion(button, path, method, data) {
+  const user = state.currentUser;
+  button.disabled = true;
+  try {
+    await apiRequest(path, { method, body: JSON.stringify(data) });
+    if (user !== state.currentUser) return;
+    if (method === 'POST') staffCouponForm.reset();
+    staffCouponMessage.textContent = 'Promotion saved.';
+    await Promise.all([loadCoupons(), refreshPromotion()]);
+  } catch (error) {
+    if (user === state.currentUser) staffCouponMessage.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+staffCouponForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const data = new FormData(staffCouponForm);
+  savePromotion(event.submitter, '/staff/coupons', 'POST', {
+    code: data.get('code'), percent_off: Number(data.get('percent_off'))
+  });
+});
+staffPromotions.addEventListener('toggle', () => {
+  if (staffPromotions.open && !manageSection.hidden) loadCoupons();
+});
+window.addEventListener('focus', refreshPromotion);
+refreshPromotion();
 
 async function loadBookings(staff = false) {
   const user = state.currentUser;
@@ -1266,6 +1458,9 @@ function hideStaffNavigation() {
   staffBookings.open = false;
   staffOrders.replaceChildren();
   staffBookingMessage.textContent = '';
+  staffPromotions.open = false;
+  staffCouponList.replaceChildren();
+  staffCouponMessage.textContent = '';
 }
 
 async function refreshStaffAccess() {

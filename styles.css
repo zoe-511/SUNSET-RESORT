@@ -346,6 +346,11 @@ footer > p { margin: 0; color: var(--muted); font-size: .82rem; }
 .booking-history summary { cursor: pointer; margin-bottom: .75rem; font-weight: 600; }
 .booking-history article { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid currentColor; }
 .booking-history article, .receipt-reference strong { overflow-wrap: anywhere; }
+.promotion-banner { margin: 0; padding: .9rem 1rem; background: #563323; color: #fff5e5; text-align: center; }
+.checkout-coupon-form { display: grid; gap: .5rem; margin: 1rem 0; }
+.checkout-coupon-form input { display: block; width: 100%; padding: .45rem; font: inherit; }
+.checkout-coupon-form button { padding: .4rem .75rem; border: 1px solid currentColor; }
+#staff-coupon-list button { margin: .35rem .5rem .35rem 0; }
 
 @media (max-width: 720px) {
   .product-actions { grid-template-columns: 1fr; }
