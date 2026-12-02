@@ -7,7 +7,7 @@
   <meta name="description" content="Discover serene oceanfront stays and signature resort experiences at Sunset Resort.">
   <title>Sunset Resort | Stay Where the Day Slows Down</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js?v=staff-access" defer></script>
+  <script src="app.js?v=order-tracking" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#catalogue">Skip to catalogue</a>
@@ -137,6 +137,11 @@
         <div class="account-session" id="account-session" hidden>
           <p>Welcome back, <strong id="account-guest-name"></strong>. Your Sunset account is active on this device.</p>
           <button type="button" id="account-logout">Log Out</button>
+          <details class="booking-history" id="my-bookings" hidden>
+            <summary>My booking history</summary>
+            <button type="button" id="refresh-bookings">Refresh history</button>
+            <div id="customer-orders" aria-live="polite"></div>
+          </details>
         </div>
       </div>
     </section>
@@ -154,6 +159,13 @@
           <div><button>Save offering</button> <button id="staff-delete" type="button" disabled>Archive offering</button></div>
         </form>
       </div>
+      <details class="booking-history" id="staff-bookings">
+        <summary>Manage bookings</summary>
+        <p>Processing, Dispatched, and Delivered simulate order tracking.</p>
+        <button type="button" id="refresh-staff-bookings">Refresh bookings</button>
+        <p id="staff-booking-message" role="status"></p>
+        <div id="staff-orders" aria-live="polite"></div>
+      </details>
     </section>
   </main>
 
@@ -346,7 +358,8 @@
       <p class="eyebrow">Booking confirmed</p>
       <h2 id="receipt-title">Your escape is reserved.</h2>
       <p>A confirmation receipt has been created for <strong id="receipt-guest"></strong>.</p>
-      <div class="receipt-reference"><span>Booking reference</span><strong id="receipt-reference"></strong></div>
+      <div class="receipt-reference"><span>Order number (booking reference)</span><strong id="receipt-reference"></strong></div>
+      <p>Booking status <strong id="receipt-status"></strong></p>
       <div class="receipt-details" id="receipt-details"></div>
       <div class="receipt-items" id="receipt-items"></div>
       <div class="receipt-total"><span>Paid in simulation</span><strong id="receipt-total"></strong></div>

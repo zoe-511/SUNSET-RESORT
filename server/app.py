@@ -219,6 +219,9 @@ def login():
 @app.post("/api/orders")
 def create_order():
     payload = request_json()
+    user_id = authenticated_user_id()
+    if request.headers.get("Authorization") and user_id is None:
+        return json_error("Your session expired. Sign in again before booking.", 401)
     customer_name = str(payload.get("customer_name", "")).strip()
     customer_email = str(payload.get("customer_email", "")).strip().lower()
     delivery_address = str(payload.get("delivery_address", "")).strip()
@@ -294,15 +297,14 @@ def create_order():
 
         tax = ((subtotal + resort_fees) * TAX_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         total = (subtotal + resort_fees + tax).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        booking_ref = f"SSR-{datetime.now(timezone.utc):%Y%m%d}-{secrets.token_hex(3).upper()}"
-        user_id = authenticated_user_id()
+        booking_ref = f"SSR-{datetime.now(timezone.utc):%Y%m%d}-{secrets.token_hex(12).upper()}"
 
         cursor.execute(
             """
             INSERT INTO orders
               (booking_ref, user_id, customer_name, customer_email, delivery_address,
-               total_amount, payment_method, payment_status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, 'Paid')
+               total_amount, payment_method, payment_status, status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'Paid', 'Processing')
             """,
             (
                 booking_ref,
@@ -358,6 +360,7 @@ def create_order():
                     "booking_ref": booking_ref,
                     "total_amount": float(total),
                     "payment_status": "Paid",
+                    "status": "Processing",
                     "created_at": datetime.now(timezone.utc).isoformat(),
                 },
                 "totals": {
@@ -525,6 +528,60 @@ def delete_product(connection, cursor, product_id):
         return json_error("Offering not found.", 404)
     connection.commit()
     return jsonify({"deleted": True})
+
+
+ORDER_HISTORY_FIELDS = "id, booking_ref, status, created_at, total_amount"
+TRACKING_TRANSITIONS = {"Processing": "Dispatched", "Dispatched": "Delivered"}
+
+
+def order_list(cursor):
+    orders = cursor.fetchall()
+    for order in orders:
+        order["created_at"] = order["created_at"].isoformat()
+        order["total_amount"] = float(order["total_amount"])
+    return jsonify({"orders": orders}), 200, {"Cache-Control": "no-store"}
+
+
+@app.get("/api/orders")
+def customer_orders():
+    user_id = authenticated_user_id()
+    if user_id is None:
+        return json_error("Sign in to see your booking history.", 401)
+    try:
+        with database_connection() as connection:
+            with connection.cursor(dictionary=True, buffered=True) as cursor:
+                cursor.execute(
+                    f"SELECT {ORDER_HISTORY_FIELDS} FROM orders WHERE user_id = %s ORDER BY id DESC",
+                    (user_id,),
+                )
+                return order_list(cursor)
+    except MySQLError:
+        app.logger.exception("Booking history database error")
+        return json_error("Booking history is temporarily unavailable.", 503)
+
+
+@app.get("/api/staff/orders")
+@staff_route
+def staff_orders(connection, cursor):
+    cursor.execute(f"SELECT {ORDER_HISTORY_FIELDS} FROM orders ORDER BY id DESC")
+    return order_list(cursor)
+
+
+@app.patch("/api/staff/orders/<int:order_id>")
+@staff_route
+def advance_order(connection, cursor, order_id):
+    current = request_json().get("status")
+    next_status = TRACKING_TRANSITIONS.get(current) if isinstance(current, str) else None
+    if not next_status:
+        return json_error("Choose a booking that can advance.", 400)
+    cursor.execute(
+        "UPDATE orders SET status = %s WHERE id = %s AND status = %s",
+        (next_status, order_id, current),
+    )
+    if not cursor.rowcount:
+        return json_error("This booking has changed. Refresh bookings and try again.", 409)
+    connection.commit()
+    return jsonify({"status": next_status})
 
 
 @app.get("/")

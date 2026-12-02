@@ -342,6 +342,10 @@ footer > p { margin: 0; color: var(--muted); font-size: .82rem; }
 #offering-editor > label { max-width: 36rem; }
 .staff-panel button { padding: .6rem 1rem; border: 1px solid currentColor; }
 .staff-panel button:disabled { opacity: .55; }
+.booking-history { margin-top: 1.25rem; }
+.booking-history summary { cursor: pointer; margin-bottom: .75rem; font-weight: 600; }
+.booking-history article { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid currentColor; }
+.booking-history article, .receipt-reference strong { overflow-wrap: anywhere; }
 
 @media (max-width: 720px) {
   .product-actions { grid-template-columns: 1fr; }

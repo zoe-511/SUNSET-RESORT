@@ -362,6 +362,9 @@ function updateAccountUI() {
     ? 'Your saved details and future escapes are ready whenever you return to this browser.'
     : 'Save favorite stays, revisit your itinerary, and keep every part of your escape together.';
   refreshStaffAccess();
+  customerBookings.hidden = state.currentUser?.source !== 'api';
+  customerBookings.open = false;
+  customerOrders.replaceChildren();
 }
 
 function switchAccountTab(tabName) {
@@ -940,7 +943,7 @@ function openCheckout() {
   closeCart();
   lastFocusedElement = document.querySelector('#checkout-button');
   checkoutDialog.showModal();
-  window.setTimeout(() => document.querySelector('#checkout-name').focus(), 40);
+  document.querySelector('#checkout-name').focus();
 }
 
 function closeCheckout() {
@@ -1027,6 +1030,7 @@ function renderReceipt(booking) {
   document.querySelector('#receipt-view').hidden = false;
   document.querySelector('#receipt-guest').textContent = booking.customer.fullName;
   document.querySelector('#receipt-reference').textContent = booking.reference;
+  document.querySelector('#receipt-status').textContent = booking.status;
   document.querySelector('#receipt-details').innerHTML = `
     <p><span>Check-in</span><strong>${dateLabel.format(safeDate(booking.stay.checkIn))}</strong></p>
     <p><span>Check-out</span><strong>${dateLabel.format(safeDate(booking.stay.checkOut))}</strong></p>
@@ -1109,6 +1113,7 @@ async function simulateSuccessfulPayment() {
 
   try {
     booking.reference = apiOrder.order.booking_ref;
+    booking.status = apiOrder.order.status;
     booking.serverOrderId = apiOrder.order.id;
     booking.source = 'api';
     booking.totals = {
@@ -1130,6 +1135,7 @@ async function simulateSuccessfulPayment() {
     renderProducts();
     renderCart();
     renderReceipt(booking);
+    if (customerBookings.open) loadBookings();
     document.querySelector('#card-number').value = '';
     document.querySelector('#card-cvv').value = '';
     document.querySelector('#mobile-pin').value = '';
@@ -1155,12 +1161,82 @@ const offeringSelect = document.querySelector('#staff-offering');
 const archiveButton = document.querySelector('#staff-delete');
 const staffMessage = document.querySelector('#staff-message');
 let staffProducts = [];
+const customerBookings = document.querySelector('#my-bookings');
+const customerOrders = document.querySelector('#customer-orders');
+const staffBookings = document.querySelector('#staff-bookings');
+const staffOrders = document.querySelector('#staff-orders');
+const staffBookingMessage = document.querySelector('#staff-booking-message');
+const nextStatus = { Processing: 'Dispatched', Dispatched: 'Delivered' };
+
+async function loadBookings(staff = false) {
+  const user = state.currentUser;
+  if (user?.source !== 'api' || (staff && manageSection.hidden)) return;
+  const target = staff ? staffOrders : customerOrders;
+  target.textContent = 'Loading bookings…';
+  if (staff) staffBookingMessage.textContent = '';
+  try {
+    const { orders } = await apiRequest(staff ? '/staff/orders' : '/orders', { cache: 'no-store' });
+    if (user !== state.currentUser || (staff && manageSection.hidden)) return;
+    if (!orders.length) {
+      target.textContent = 'No bookings yet.';
+      return;
+    }
+    target.replaceChildren(...orders.map(order => {
+      const row = document.createElement('article');
+      const number = document.createElement('strong');
+      const status = document.createElement('p');
+      number.textContent = order.booking_ref;
+      status.textContent = `${order.status} · ${dateLabel.format(new Date(order.created_at))} · ${money.format(order.total_amount)}`;
+      row.append(number, status);
+      if (staff && nextStatus[order.status]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = `Mark as ${nextStatus[order.status]}`;
+        button.addEventListener('click', () => advanceBooking(order, button));
+        row.append(button);
+      }
+      return row;
+    }));
+  } catch (error) {
+    if (user !== state.currentUser) return;
+    if (staff && (error.status === 401 || error.status === 403)) hideStaffNavigation();
+    else target.textContent = error.isNetwork ? 'Could not load bookings. Refresh to try again.' : error.message;
+  }
+}
+
+async function advanceBooking(order, button) {
+  const user = state.currentUser;
+  button.disabled = true;
+  try {
+    await apiRequest(`/staff/orders/${order.id}`, {
+      method: 'PATCH', body: JSON.stringify({ status: order.status })
+    });
+    if (user === state.currentUser) await loadBookings(true);
+  } catch (error) {
+    if (user !== state.currentUser) return;
+    if (error.status === 401 || error.status === 403) hideStaffNavigation();
+    else staffBookingMessage.textContent = error.message;
+    button.disabled = false;
+  }
+}
+
+customerBookings.addEventListener('toggle', () => {
+  if (customerBookings.open) loadBookings();
+});
+staffBookings.addEventListener('toggle', () => {
+  if (staffBookings.open) loadBookings(true);
+});
+document.querySelector('#refresh-bookings').addEventListener('click', () => loadBookings());
+document.querySelector('#refresh-staff-bookings').addEventListener('click', () => loadBookings(true));
 
 function hideStaffNavigation() {
   manageLink.hidden = true;
   manageSection.hidden = true;
   offeringEditor.hidden = true;
   staffProducts = [];
+  staffBookings.open = false;
+  staffOrders.replaceChildren();
+  staffBookingMessage.textContent = '';
 }
 
 async function refreshStaffAccess() {
