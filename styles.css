@@ -339,7 +339,7 @@ footer > p { margin: 0; color: var(--muted); font-size: .82rem; }
 .staff-panel input,
 .staff-panel select,
 .staff-panel textarea { display: block; width: 100%; padding: .5rem; font: inherit; }
-.staff-panel > label { max-width: 36rem; }
+#offering-editor > label { max-width: 36rem; }
 .staff-panel button { padding: .6rem 1rem; border: 1px solid currentColor; }
 .staff-panel button:disabled { opacity: .55; }
 

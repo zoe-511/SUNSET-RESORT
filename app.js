@@ -132,9 +132,9 @@ let activeSuggestionIndex = -1;const API_BASE_URL = window.SUNSET_API_BASE_URL
   || (window.location.protocol.startsWith('http') ? `${window.location.origin}/api` : 'http://127.0.0.1:5000/api');
 let lastFocusedElement;
 
-async function apiRequest(path, options = {}) {
+async function apiRequest(path, { timeoutMs = 3000, ...options } = {}) {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 3000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const token = localStorage.getItem(API_TOKEN_STORAGE_KEY);
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -168,8 +168,7 @@ function normalizeApiUser(user) {
     email: user.email,
     phone: user.phone,
     createdAt: user.created_at,
-    source: 'api',
-    isStaff: user.is_staff === true
+    source: 'api'
   };
 }
 
@@ -362,7 +361,7 @@ function updateAccountUI() {
   document.querySelector('#account-copy').textContent = signedIn
     ? 'Your saved details and future escapes are ready whenever you return to this browser.'
     : 'Save favorite stays, revisit your itinerary, and keep every part of your escape together.';
-  loadStaffOfferings().catch(error => showToast(error.message));
+  refreshStaffAccess();
 }
 
 function switchAccountTab(tabName) {
@@ -1150,11 +1149,38 @@ function escapeHtml(value) {
 
 const manageLink = document.querySelector('#manage-offerings-link');
 const manageSection = document.querySelector('#manage-offerings');
+const offeringEditor = document.querySelector('#offering-editor');
 const offeringForm = document.querySelector('#staff-product-form');
 const offeringSelect = document.querySelector('#staff-offering');
 const archiveButton = document.querySelector('#staff-delete');
 const staffMessage = document.querySelector('#staff-message');
 let staffProducts = [];
+
+function hideStaffNavigation() {
+  manageLink.hidden = true;
+  manageSection.hidden = true;
+  offeringEditor.hidden = true;
+  staffProducts = [];
+}
+
+async function refreshStaffAccess() {
+  const user = state.currentUser;
+  hideStaffNavigation();
+  if (user?.source !== 'api') return;
+  try {
+    const access = await apiRequest('/staff/access', { cache: 'no-store', timeoutMs: 10000 });
+    if (user !== state.currentUser) return;
+    if (access.is_staff !== true) throw new Error('Invalid staff access response.');
+    manageLink.hidden = false;
+    manageSection.hidden = false;
+    if (location.hash === '#manage-offerings') manageSection.scrollIntoView();
+    await loadStaffOfferings();
+  } catch (error) {
+    if (user !== state.currentUser || error.status === 401 || error.status === 403) return;
+    if (manageSection.hidden) showToast('Could not check staff access. Refresh to try again.');
+    else staffMessage.textContent = error.isNetwork ? 'Could not load offerings. Click Manage offerings to retry.' : error.message;
+  }
+}
 
 function fillOfferingForm() {
   const product = staffProducts.find(item => String(item.id) === offeringSelect.value);
@@ -1168,12 +1194,7 @@ function fillOfferingForm() {
 
 async function loadStaffOfferings(selectedId = offeringSelect.value) {
   const user = state.currentUser;
-  if (!user?.isStaff) {
-    manageLink.hidden = true;
-    manageSection.hidden = true;
-    staffProducts = [];
-    return;
-  }
+  if (manageLink.hidden) return;
   try {
     const { products } = await apiRequest('/staff/products');
     if (user !== state.currentUser) return;
@@ -1183,14 +1204,12 @@ async function loadStaffOfferings(selectedId = offeringSelect.value) {
     offeringSelect.value = products.some(item => String(item.id) === String(selectedId))
       ? String(selectedId) : '';
     fillOfferingForm();
-    manageLink.hidden = false;
-    manageSection.hidden = false;
+    staffMessage.textContent = '';
+    offeringEditor.hidden = false;
   } catch (error) {
     if (user !== state.currentUser) return;
-    if (error.status === 401 || error.status === 403) {
-      manageLink.hidden = true;
-      manageSection.hidden = true;
-    }
+    if (error.status === 401 || error.status === 403) hideStaffNavigation();
+    else offeringEditor.hidden = true;
     throw error;
   }
 }

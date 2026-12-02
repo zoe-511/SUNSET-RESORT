@@ -455,6 +455,12 @@ def staff_route(handler):
     return wrapped
 
 
+@app.get("/api/staff/access")
+@staff_route
+def staff_access(connection, cursor):
+    return jsonify({"is_staff": True}), 200, {"Cache-Control": "no-store"}
+
+
 @app.get("/api/staff/products")
 @staff_route
 def staff_products(connection, cursor):

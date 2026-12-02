@@ -7,7 +7,7 @@
   <meta name="description" content="Discover serene oceanfront stays and signature resort experiences at Sunset Resort.">
   <title>Sunset Resort | Stay Where the Day Slows Down</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
+  <script src="app.js?v=staff-access" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#catalogue">Skip to catalogue</a>
@@ -143,15 +143,17 @@
     <section class="rooms-section milestone-panel staff-panel" id="manage-offerings" aria-labelledby="manage-title" hidden>
       <h2 id="manage-title">Manage offerings</h2>
       <p id="staff-message" role="status"></p>
-      <label>Choose an offering <select id="staff-offering"></select></label>
-      <form id="staff-product-form">
-        <label>Name <input name="name" maxlength="160" required></label>
-        <label>Category <select name="category"><option>Villas</option><option>Suites</option><option>Experiences</option><option>Spa &amp; Dining</option></select></label>
-        <label>Description <textarea name="description" maxlength="2000" required></textarea></label>
-        <label>Price in USD <input name="price_usd" type="number" min="0" max="100000" step="0.01" required></label>
-        <label>Bookable units <input name="stock_quantity" type="number" min="0" max="100000" required></label>
-        <div><button>Save offering</button> <button id="staff-delete" type="button" disabled>Archive offering</button></div>
-      </form>
+      <div id="offering-editor" hidden>
+        <label>Choose an offering <select id="staff-offering"></select></label>
+        <form id="staff-product-form">
+          <label>Name <input name="name" maxlength="160" required></label>
+          <label>Category <select name="category"><option>Villas</option><option>Suites</option><option>Experiences</option><option>Spa &amp; Dining</option></select></label>
+          <label>Description <textarea name="description" maxlength="2000" required></textarea></label>
+          <label>Price in USD <input name="price_usd" type="number" min="0" max="100000" step="0.01" required></label>
+          <label>Bookable units <input name="stock_quantity" type="number" min="0" max="100000" required></label>
+          <div><button>Save offering</button> <button id="staff-delete" type="button" disabled>Archive offering</button></div>
+        </form>
+      </div>
     </section>
   </main>
 
