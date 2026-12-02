@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 import secrets
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,7 @@ def public_user(row: dict[str, Any]) -> dict[str, Any]:
         "id": row["id"],
         "full_name": row["full_name"],
         "email": row["email"],
+        "is_staff": bool(row.get("is_staff")),
         "phone": row["phone"],
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
     }
@@ -111,7 +113,7 @@ def get_products():
             """
             SELECT id, name, category, description, price_usd, stock_quantity,
                    availability_status, image_url, rating
-            FROM products
+            FROM products WHERE NOT archived
             ORDER BY id
             """
         )
@@ -195,7 +197,7 @@ def login():
         cursor = connection.cursor(dictionary=True, buffered=True)
         cursor.execute(
             """
-            SELECT id, full_name, email, phone, password_hash, created_at
+            SELECT id, full_name, email, phone, password_hash, created_at, is_staff
             FROM users WHERE email = %s
             """,
             (email,),
@@ -256,18 +258,20 @@ def create_order():
         cursor = connection.cursor(dictionary=True, buffered=True)
         locked_products: list[dict[str, Any]] = []
 
-        for product_id, quantity in quantities.items():
+        for product_id, quantity in sorted(quantities.items()):
             cursor.execute(
                 """
                 SELECT id, name, category, price_usd, stock_quantity, availability_status
-                FROM products WHERE id = %s FOR UPDATE
+                FROM products WHERE id = %s AND NOT archived FOR UPDATE
                 """,
                 (product_id,),
             )
             product = cursor.fetchone()
             if not product:
                 connection.rollback()
-                return json_error(f"Product {product_id} was not found.", 404)
+                return json_error("An offering in your cart is no longer available.", 409)
+            if product["availability_status"] == "Fully Booked" or product["stock_quantity"] == 0:
+                return json_error(f"{product['name']} is fully booked.", 409)
             if quantity > product["stock_quantity"]:
                 connection.rollback()
                 return json_error(
@@ -431,6 +435,92 @@ def product_reviews(product_id: int):
         return json_error("Reviews are temporarily unavailable.", 503)
 
 
+def staff_route(handler):
+    @wraps(handler)
+    def wrapped(**kwargs):
+        user_id = authenticated_user_id()
+        if not user_id:
+            return json_error("Sign in to manage offerings.", 401)
+        try:
+            with database_connection() as connection:
+                with connection.cursor(dictionary=True, buffered=True) as cursor:
+                    cursor.execute("SELECT is_staff FROM users WHERE id = %s", (user_id,))
+                    user = cursor.fetchone()
+                    if not user or not user["is_staff"]:
+                        return json_error("Staff access is required.", 403)
+                    return handler(connection, cursor, **kwargs)
+        except MySQLError:
+            app.logger.exception("Inventory database error")
+            return json_error("Offering management is temporarily unavailable.", 503)
+    return wrapped
+
+
+@app.get("/api/staff/products")
+@staff_route
+def staff_products(connection, cursor):
+    cursor.execute(
+        '''SELECT id, name, category, description, price_usd, stock_quantity,
+                  availability_status, image_url, rating FROM products
+           WHERE NOT archived ORDER BY id'''
+    )
+    return jsonify({"products": [product_payload(row) for row in cursor.fetchall()]})
+
+
+@app.post("/api/staff/products")
+@app.put("/api/staff/products/<int:product_id>")
+@staff_route
+def save_product(connection, cursor, product_id=None):
+    data = request_json()
+    name = str(data.get("name", "")).strip()
+    description = str(data.get("description", "")).strip()
+    category = data.get("category")
+    try:
+        price = Decimal(str(data.get("price_usd")))
+        stock = data.get("stock_quantity")
+        if (type(stock) is not int or not 0 <= stock <= 100000
+                or not 1 <= len(name) <= 160 or not 1 <= len(description) <= 2000
+                or category not in ("Villas", "Suites", "Experiences", "Spa & Dining")
+                or not price.is_finite() or not 0 <= price <= Decimal("100000")
+                or price != price.quantize(Decimal("0.01"))):
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        return json_error("Enter a name, description, category, valid price and whole stock quantity.", 400)
+    status = "Fully Booked" if stock == 0 else "Limited Spots" if stock <= 2 else "Available"
+    values = (name, category, description, price, stock, status)
+    try:
+        if product_id is None:
+            cursor.execute("""INSERT INTO products
+                (name, category, description, price_usd, stock_quantity, availability_status, image_url)
+                VALUES (%s, %s, %s, %s, %s, %s, 'assets/sunset-resort-hero.png')""", values)
+            product_id = cursor.lastrowid
+        else:
+            cursor.execute("SELECT stock_quantity FROM products WHERE id = %s AND NOT archived FOR UPDATE", (product_id,))
+            current = cursor.fetchone()
+            if not current:
+                return json_error("Offering not found.", 404)
+            if data.get("expected_stock") != current["stock_quantity"]:
+                return json_error("Stock changed since you opened this offering. Click Manage offerings to refresh it.", 409)
+            cursor.execute("""UPDATE products SET name = %s, category = %s, description = %s,
+                price_usd = %s, stock_quantity = %s, availability_status = %s WHERE id = %s""",
+                           (*values, product_id))
+    except IntegrityError as error:
+        if error.errno == 1062:
+            return json_error("An offering already uses that name.", 409)
+        raise
+    connection.commit()
+    return jsonify({"id": product_id})
+
+
+@app.delete("/api/staff/products/<int:product_id>")
+@staff_route
+def delete_product(connection, cursor, product_id):
+    cursor.execute("UPDATE products SET archived = TRUE WHERE id = %s AND NOT archived", (product_id,))
+    if not cursor.rowcount:
+        return json_error("Offering not found.", 404)
+    connection.commit()
+    return jsonify({"deleted": True})
+
+
 @app.get("/")
 def frontend_index():
     return send_from_directory(PROJECT_ROOT, "index.html")
@@ -440,7 +530,11 @@ def frontend_index():
 def frontend_assets(asset_path: str):
     if asset_path.startswith("api/"):
         return json_error("API endpoint not found.", 404)
-    return send_from_directory(PROJECT_ROOT, asset_path)
+    if asset_path in {"app.js", "styles.css"}:
+        return send_from_directory(PROJECT_ROOT, asset_path)
+    if asset_path.startswith("assets/"):
+        return send_from_directory(PROJECT_ROOT / "assets", asset_path.removeprefix("assets/"))
+    return json_error("Page not found.", 404)
 
 
 if __name__ == "__main__":

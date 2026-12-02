@@ -168,7 +168,8 @@ function normalizeApiUser(user) {
     email: user.email,
     phone: user.phone,
     createdAt: user.created_at,
-    source: 'api'
+    source: 'api',
+    isStaff: user.is_staff === true
   };
 }
 
@@ -182,17 +183,25 @@ function persistApiSession(payload) {
 async function syncProductsFromApi() {
   try {
     const payload = await apiRequest('/products');
-    payload.products.forEach(apiProduct => {
-      const product = products.find(item => item.apiId === Number(apiProduct.id));
-      if (!product) return;
-      product.name = apiProduct.name;
-      product.category = apiProduct.category;
-      product.description = apiProduct.description;
-      product.price = Number(apiProduct.price_usd);
-      product.stock = Number(apiProduct.stock_quantity);
-      product.availability = apiProduct.availability_status;
-      product.rating = Number(apiProduct.rating);
+    const refreshed = payload.products.map(item => {
+      const existing = products.find(product => product.apiId === Number(item.id));
+      return {
+        id: existing?.id || `offering-${item.id}`, apiId: Number(item.id),
+        name: item.name, category: item.category, description: item.description,
+        unit: ['Villas', 'Suites'].includes(item.category) ? 'night' : 'person',
+        price: Number(item.price_usd), stock: item.availability_status === 'Fully Booked' ? 0 : Number(item.stock_quantity),
+        availability: item.availability_status, rating: Number(item.rating),
+        details: existing?.details || [], imageClass: existing?.imageClass || 'product-image-villa',
+        popularity: existing?.popularity || 0, newestOrder: existing?.newestOrder || Number(item.id)
+      };
     });
+    products.splice(0, products.length, ...refreshed);
+    const activeItems = state.items.filter(item => products.some(product => product.id === item.id));
+    if (activeItems.length !== state.items.length) {
+      state.items = activeItems;
+      saveCart();
+      showToast('A removed offering is no longer in your cart.');
+    }
     localStorage.setItem(INVENTORY_STORAGE_KEY, JSON.stringify(Object.fromEntries(products.map(product => [product.id, product.stock]))));
     renderProducts();
     renderCart();
@@ -247,12 +256,9 @@ function loadCart() {
   try {
     const savedItems = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]');
     if (!Array.isArray(savedItems)) return;
-    state.items = savedItems.map(item => {
-      const product = products.find(productItem => productItem.id === item.id);
-      if (!product || product.stock < 1) return null;
-      const quantity = Math.min(product.stock, Math.max(1, Number.parseInt(item.quantity, 10) || 1));
-      return { id: product.id, quantity };
-    }).filter(Boolean);
+    state.items = savedItems.filter(item => typeof item?.id === 'string').map(item => ({
+      id: item.id, quantity: Math.min(100000, Math.max(1, Number.parseInt(item.quantity, 10) || 1))
+    }));
   } catch {
     state.items = [];
   }
@@ -320,7 +326,7 @@ function showFormAlert(element, messages) {
     element.textContent = '';
     return;
   }
-  element.innerHTML = messages.length === 1 ? messages[0] : `<ul>${messages.map(message => `<li>${message}</li>`).join('')}</ul>`;
+  element.innerHTML = messages.length === 1 ? escapeHtml(messages[0]) : `<ul>${messages.map(message => `<li>${escapeHtml(message)}</li>`).join('')}</ul>`;
   element.hidden = false;
   element.focus?.();
 }
@@ -356,6 +362,7 @@ function updateAccountUI() {
   document.querySelector('#account-copy').textContent = signedIn
     ? 'Your saved details and future escapes are ready whenever you return to this browser.'
     : 'Save favorite stays, revisit your itinerary, and keep every part of your escape together.';
+  loadStaffOfferings().catch(error => showToast(error.message));
 }
 
 function switchAccountTab(tabName) {
@@ -557,16 +564,16 @@ function renderProducts() {
     const availability = productAvailability(product);
     return `
       <article class="product-card" data-product-id="${product.id}">
-        <div class="product-image ${product.imageClass}" role="img" aria-label="${product.name} at Sunset Resort">
-          <span class="category-tag">${product.category}</span>
+        <div class="product-image ${product.imageClass}" role="img" aria-label="${escapeHtml(product.name)} at Sunset Resort">
+          <span class="category-tag">${escapeHtml(product.category)}</span>
           <span class="availability-badge ${availabilityClass(availability)}">${availability}</span>
         </div>
         <div class="product-body">
           <div class="product-title-row">
-            <div><p class="product-category">${product.category}</p><h3>${product.name}</h3></div>
+            <div><p class="product-category">${escapeHtml(product.category)}</p><h3>${escapeHtml(product.name)}</h3></div>
             <p class="price"><strong>${money.format(product.price)}</strong><span>/ ${product.unit}</span></p>
           </div>
-          <p class="product-description">${product.description}</p>
+          <p class="product-description">${escapeHtml(product.description)}</p>
           <div class="product-meta">${product.details.map(detail => `<span>${detail}</span>`).join('')}</div>
           <p class="product-stock-note">${isBooked ? 'No availability for these dates' : `${product.stock - quantityInCart} of ${product.stock} remaining`}</p>
           <div class="product-actions">
@@ -596,8 +603,8 @@ function updateSuggestions() {
     return;
   }
   suggestions.innerHTML = matches.map((product, index) => `
-    <button type="button" role="option" aria-selected="false" data-suggestion="${product.name}" data-index="${index}">
-      <span>${product.name}<small>${product.category}</small></span><strong>${money.format(product.price)}</strong>
+    <button type="button" role="option" aria-selected="false" data-suggestion="${escapeHtml(product.name)}" data-index="${index}">
+      <span>${escapeHtml(product.name)}<small>${escapeHtml(product.category)}</small></span><strong>${money.format(product.price)}</strong>
     </button>`).join('');
   suggestions.hidden = false;
   productSearch.setAttribute('aria-expanded', 'true');
@@ -843,12 +850,12 @@ function renderCart() {
     <article class="cart-item">
       <div class="cart-item-image ${product.imageClass}" aria-hidden="true"></div>
       <div class="cart-item-content">
-        <span class="cart-item-category">${product.category}</span><h3>${product.name}</h3><p>${productCalculation(product, quantity)}</p>
+        <span class="cart-item-category">${escapeHtml(product.category)}</span><h3>${escapeHtml(product.name)}</h3><p>${productCalculation(product, quantity)}</p>
         <div class="cart-item-controls">
-          <div class="quantity-control" aria-label="Quantity for ${product.name}">
-            <button type="button" data-quantity-action="decrease" data-product-id="${product.id}" aria-label="Decrease ${product.name} quantity" ${quantity === 1 ? 'disabled' : ''}>−</button>
+          <div class="quantity-control" aria-label="Quantity for ${escapeHtml(product.name)}">
+            <button type="button" data-quantity-action="decrease" data-product-id="${product.id}" aria-label="Decrease ${escapeHtml(product.name)} quantity" ${quantity === 1 ? 'disabled' : ''}>−</button>
             <span aria-live="polite">${quantity}</span>
-            <button type="button" data-quantity-action="increase" data-product-id="${product.id}" aria-label="Increase ${product.name} quantity" ${quantity >= product.stock ? 'disabled' : ''}>+</button>
+            <button type="button" data-quantity-action="increase" data-product-id="${product.id}" aria-label="Increase ${escapeHtml(product.name)} quantity" ${quantity >= product.stock ? 'disabled' : ''}>+</button>
           </div>
           <button class="remove-item" type="button" data-remove="${product.id}">Remove</button>
         </div>
@@ -878,7 +885,7 @@ function renderCheckoutSummary() {
   document.querySelector('#checkout-summary-dates').textContent = arrival && departure ? `${dateLabel.format(arrival)} – ${dateLabel.format(departure)}` : 'Dates not selected';
   document.querySelector('#checkout-summary-guests').textContent = `${guestInput.value} ${guestInput.value === '1' ? 'guest' : 'guests'}`;
   document.querySelector('#checkout-summary-items').innerHTML = items.map(({ product, quantity }) => `
-    <article><div><strong>${product.name}</strong><span>${productCalculation(product, quantity)}</span></div><b>${money.format(itemSubtotal(product, quantity))}</b></article>`).join('');
+    <article><div><strong>${escapeHtml(product.name)}</strong><span>${productCalculation(product, quantity)}</span></div><b>${money.format(itemSubtotal(product, quantity))}</b></article>`).join('');
   document.querySelector('#checkout-subtotal').textContent = money.format(totals.subtotal);
   document.querySelector('#checkout-fees').textContent = money.format(totals.resortFees);
   document.querySelector('#checkout-tax').textContent = money.format(totals.tax);
@@ -895,7 +902,7 @@ function showCheckoutAlert(messages, type = 'error') {
     return;
   }
   alert.className = `checkout-alert ${type}`;
-  alert.innerHTML = list.length === 1 ? list[0] : `<strong>Please review these details:</strong><ul>${list.map(message => `<li>${message}</li>`).join('')}</ul>`;
+  alert.innerHTML = list.length === 1 ? escapeHtml(list[0]) : `<strong>Please review these details:</strong><ul>${list.map(message => `<li>${escapeHtml(message)}</li>`).join('')}</ul>`;
   alert.hidden = false;
   alert.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1024,9 +1031,9 @@ function renderReceipt(booking) {
   document.querySelector('#receipt-details').innerHTML = `
     <p><span>Check-in</span><strong>${dateLabel.format(safeDate(booking.stay.checkIn))}</strong></p>
     <p><span>Check-out</span><strong>${dateLabel.format(safeDate(booking.stay.checkOut))}</strong></p>
-    <p><span>Payment</span><strong>${booking.payment}</strong></p>
-    <p><span>Location</span><strong>${booking.stay.city}, ${booking.stay.country}</strong></p>`;
-  document.querySelector('#receipt-items').innerHTML = booking.items.map(item => `<p><span>${item.quantity} × ${item.name}</span><strong>${money.format(item.subtotal)}</strong></p>`).join('');
+    <p><span>Payment</span><strong>${escapeHtml(booking.payment)}</strong></p>
+    <p><span>Location</span><strong>${escapeHtml(booking.stay.city)}, ${escapeHtml(booking.stay.country)}</strong></p>`;
+  document.querySelector('#receipt-items').innerHTML = booking.items.map(item => `<p><span>${item.quantity} × ${escapeHtml(item.name)}</span><strong>${money.format(item.subtotal)}</strong></p>`).join('');
   document.querySelector('#receipt-total').textContent = money.format(booking.totals.grandTotal);
 }
 
@@ -1094,38 +1101,29 @@ async function simulateSuccessfulPayment() {
       })
     });
   } catch (error) {
-    if (!error.isNetwork && error.status !== 503) {
-      showCheckoutAlert(error.message);
-      if (error.status === 409) await syncProductsFromApi();
-      successButton.disabled = false;
-      successButton.textContent = 'Simulate Successful Payment';
-      return;
-    }
+    showCheckoutAlert(error.isNetwork ? 'Unable to confirm availability. Try again when the server is reachable.' : error.message);
+    if (error.status === 409) await syncProductsFromApi();
+    successButton.disabled = false;
+    successButton.textContent = 'Simulate Successful Payment';
+    return;
   }
 
   try {
-    if (apiOrder) {
-      booking.reference = apiOrder.order.booking_ref;
-      booking.serverOrderId = apiOrder.order.id;
-      booking.source = 'api';
-      booking.totals = {
-        subtotal: Number(apiOrder.totals.subtotal),
-        resortFees: Number(apiOrder.totals.resort_fees),
-        tax: Number(apiOrder.totals.tax),
-        grandTotal: Number(apiOrder.totals.grand_total)
-      };
-      apiOrder.updated_products.forEach(update => {
-        const product = products.find(item => item.apiId === Number(update.id));
-        if (!product) return;
-        product.stock = Number(update.stock_quantity);
-        product.availability = update.availability_status;
-      });
-    } else {
-      state.items.forEach(item => {
-        const product = products.find(productItem => productItem.id === item.id);
-        product.stock -= item.quantity;
-      });
-    }
+    booking.reference = apiOrder.order.booking_ref;
+    booking.serverOrderId = apiOrder.order.id;
+    booking.source = 'api';
+    booking.totals = {
+      subtotal: Number(apiOrder.totals.subtotal),
+      resortFees: Number(apiOrder.totals.resort_fees),
+      tax: Number(apiOrder.totals.tax),
+      grandTotal: Number(apiOrder.totals.grand_total)
+    };
+    apiOrder.updated_products.forEach(update => {
+      const product = products.find(item => item.apiId === Number(update.id));
+      if (!product) return;
+      product.stock = Number(update.stock_quantity);
+      product.availability = update.availability_status;
+    });
     storeBooking(booking);
     saveInventory();
     state.items = [];
@@ -1144,6 +1142,96 @@ async function simulateSuccessfulPayment() {
     successButton.textContent = 'Simulate Successful Payment';
   }
 }
+
+function escapeHtml(value) {
+  const replacements = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(value).replace(/[&<>"']/g, character => replacements[character]);
+}
+
+const manageLink = document.querySelector('#manage-offerings-link');
+const manageSection = document.querySelector('#manage-offerings');
+const offeringForm = document.querySelector('#staff-product-form');
+const offeringSelect = document.querySelector('#staff-offering');
+const archiveButton = document.querySelector('#staff-delete');
+const staffMessage = document.querySelector('#staff-message');
+let staffProducts = [];
+
+function fillOfferingForm() {
+  const product = staffProducts.find(item => String(item.id) === offeringSelect.value);
+  offeringForm.reset();
+  archiveButton.disabled = !product;
+  if (!product) return;
+  for (const key of ['name', 'category', 'description', 'price_usd', 'stock_quantity']) {
+    offeringForm.elements.namedItem(key).value = product[key];
+  }
+}
+
+async function loadStaffOfferings(selectedId = offeringSelect.value) {
+  const user = state.currentUser;
+  if (!user?.isStaff) {
+    manageLink.hidden = true;
+    manageSection.hidden = true;
+    staffProducts = [];
+    return;
+  }
+  try {
+    const { products } = await apiRequest('/staff/products');
+    if (user !== state.currentUser) return;
+    staffProducts = products;
+    offeringSelect.replaceChildren(new Option('Add a new offering', ''),
+      ...products.map(item => new Option(item.name, item.id)));
+    offeringSelect.value = products.some(item => String(item.id) === String(selectedId))
+      ? String(selectedId) : '';
+    fillOfferingForm();
+    manageLink.hidden = false;
+    manageSection.hidden = false;
+  } catch (error) {
+    if (user !== state.currentUser) return;
+    if (error.status === 401 || error.status === 403) {
+      manageLink.hidden = true;
+      manageSection.hidden = true;
+    }
+    throw error;
+  }
+}
+
+offeringSelect.addEventListener('change', fillOfferingForm);
+offeringForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const id = offeringSelect.value;
+  const data = Object.fromEntries(new FormData(offeringForm));
+  data.stock_quantity = Number(data.stock_quantity);
+  if (id) data.expected_stock = staffProducts.find(item => String(item.id) === id)?.stock_quantity;
+  const button = offeringForm.querySelector('[type="submit"], button');
+  button.disabled = true;
+  try {
+    const saved = await apiRequest(id ? `/staff/products/${id}` : '/staff/products', {
+      method: id ? 'PUT' : 'POST', body: JSON.stringify(data)
+    });
+    await Promise.all([syncProductsFromApi(), loadStaffOfferings(saved.id)]);
+    staffMessage.textContent = 'Offering saved.';
+  } catch (error) {
+    staffMessage.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+archiveButton.addEventListener('click', async () => {
+  const id = offeringSelect.value;
+  if (!id || !window.confirm('Remove this offering from the public catalogue?')) return;
+  archiveButton.disabled = true;
+  try {
+    await apiRequest(`/staff/products/${id}`, { method: 'DELETE' });
+    await Promise.all([syncProductsFromApi(), loadStaffOfferings('')]);
+    staffMessage.textContent = 'Offering archived.';
+  } catch (error) {
+    staffMessage.textContent = error.message;
+    archiveButton.disabled = false;
+  }
+});
+manageLink.addEventListener('click', () => loadStaffOfferings().catch(error => {
+  staffMessage.textContent = error.message;
+}));
 
 checkInInput.addEventListener('change', () => {
   if (!checkInInput.value) return;

@@ -23,6 +23,7 @@
         <a href="#catalogue">Catalogue</a>
         <button class="nav-cart-link" type="button" data-open-cart>Cart <b class="nav-cart-count" aria-live="polite">0</b></button>
         <a href="#account" id="nav-account-link" data-open-account data-account-default="login"><span id="nav-account-label">Account</span></a>
+        <a href="#manage-offerings" id="manage-offerings-link" hidden>Manage offerings</a>
         <button class="nav-logout" id="nav-logout" type="button" hidden>Log Out</button>
       </div>
       <button class="cart-trigger" type="button" aria-label="Open booking cart, 0 items" aria-controls="booking-cart" data-open-cart>
@@ -138,6 +139,19 @@
           <button type="button" id="account-logout">Log Out</button>
         </div>
       </div>
+    </section>
+    <section class="rooms-section milestone-panel staff-panel" id="manage-offerings" aria-labelledby="manage-title" hidden>
+      <h2 id="manage-title">Manage offerings</h2>
+      <p id="staff-message" role="status"></p>
+      <label>Choose an offering <select id="staff-offering"></select></label>
+      <form id="staff-product-form">
+        <label>Name <input name="name" maxlength="160" required></label>
+        <label>Category <select name="category"><option>Villas</option><option>Suites</option><option>Experiences</option><option>Spa &amp; Dining</option></select></label>
+        <label>Description <textarea name="description" maxlength="2000" required></textarea></label>
+        <label>Price in USD <input name="price_usd" type="number" min="0" max="100000" step="0.01" required></label>
+        <label>Bookable units <input name="stock_quantity" type="number" min="0" max="100000" required></label>
+        <div><button>Save offering</button> <button id="staff-delete" type="button" disabled>Archive offering</button></div>
+      </form>
     </section>
   </main>
 

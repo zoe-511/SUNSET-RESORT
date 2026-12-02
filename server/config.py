@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,7 +18,9 @@ DB_CONFIG = {
     "use_unicode": True,
 }
 
-SECRET_KEY = os.getenv("APP_SECRET_KEY", "CHANGE_THIS_TO_A_LONG_RANDOM_SECRET")
+SECRET_KEY = os.getenv("APP_SECRET_KEY")
+if not SECRET_KEY or SECRET_KEY == "CHANGE_THIS_TO_A_LONG_RANDOM_SECRET":
+    SECRET_KEY = secrets.token_hex(32)
 APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
 APP_PORT = int(os.getenv("APP_PORT", "5000"))
 APP_DEBUG = os.getenv("APP_DEBUG", "false").lower() == "true"
